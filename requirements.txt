@@ -1,0 +1,6 @@
+gymnasium
+highway-env
+numpy
+pandas
+tensorflow
+openpyxl
