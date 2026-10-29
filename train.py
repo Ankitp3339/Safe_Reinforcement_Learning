@@ -1,13 +1,16 @@
-import os
+import os, time
 import csv
 import numpy as np
 import gymnasium as gym
 import highway_env
+from rich.markup import render
 
 from src.config import CONFIG
 from src.dqn_agent import DQNAgent
 
-EPISODES = 2000
+from src.safety_shield import SafetySheild
+
+EPISODES = 10
 MAX_STEPS = 200
 GAMMA = 0.99
 LEARNING_RATE = 1e-3
@@ -43,6 +46,13 @@ def main():
         seed=SEED,
     )
 
+
+    shield = SafetySheild(
+        target_speeds = CONFIG["action"]["target_speeds"],
+        horizon=2.0,
+        safe_distance=5.0
+    )
+
     history_path = os.path.join(RESULTS, "dqn_training_history.csv")
     model_path = os.path.join(RESULTS, "dqn_model.keras")
     rows = []
@@ -57,25 +67,40 @@ def main():
             losses = []
             collision = 0
             arrived = False
+            episode_interventions = 0
 
             for step in range(MAX_STEPS):
                 
-                action = agent.act(state, explore=True)
-                next_obs, reward, terminated, truncated, info = env.step(action)
+                proposed_action = agent.act(state, explore=True)
+
+                executed_action = shield.filter_action(
+                    obs=obs,
+                    proposed_action=proposed_action
+                )
+
+                next_obs, reward, terminated, truncated, info = env.step(executed_action)
+
+                time.sleep(1)
+
                 next_state = observation_to_state(next_obs)
                 done = terminated or truncated
 
-                agent.remember(state, action, reward, next_state, done)
+                agent.remember(state, proposed_action, reward, next_state, done)
                 loss = agent.learn()
                 if loss is not None:
                     losses.append(loss)
+
+                if executed_action != proposed_action:
+                    episode_interventions += 1
 
                 episode_reward += float(reward)
                 ego = env.unwrapped.vehicle
                 if ego is not None and getattr(ego, "crashed", False):
                     collision = 1
 
+                obs = next_obs
                 state = next_state
+
                 if done:
                     arrived = bool(info.get("arrived", False))
                     break
@@ -93,16 +118,19 @@ def main():
                 "collision": collision,
                 "arrived": int(arrived),
                 "mean_loss": mean_loss,
+                "shield_interventions": episode_interventions,
+                
             })
 
-            if episode == 1 or episode % 10 == 0:
-                print(
+            #if episode == 1 or episode % 10 == 0:
+            print(
                     f"Episode {episode:4d} | Reward {episode_reward:7.2f} | "
                     f"Avg100 {avg100:7.2f} | Epsilon {agent.epsilon:.3f} | "
-                    f"Loss {mean_loss:.4f}"
+                    f"Loss {mean_loss:.4f} | "
+                    f"Shield interventions: {episode_interventions}"
                 )
 
-            if episode % 100 == 0:
+            if episode % 2 == 0:
                 agent.save(model_path)
                 with open(history_path, "w", newline="") as f:
                     writer = csv.DictWriter(f, fieldnames=rows[0].keys())

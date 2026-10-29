@@ -15,7 +15,7 @@ def observation_to_state(obs):
     return np.asarray(obs, dtype=np.float32).reshape(-1)
 
 
-def main(episodes=5):
+def main(episodes=20):
     if not os.path.exists(MODEL_PATH):
         raise FileNotFoundError("No trained model found. Run python3 train.py first.")
 
