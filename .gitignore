@@ -1,1 +1,26 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Packaging
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Training outputs
 results/
+
+# Local environment and OS files
+.env
+.DS_Store

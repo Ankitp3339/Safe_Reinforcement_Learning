@@ -99,6 +99,12 @@ class DQNAgent:
     def remember(self, state, action, reward, next_state, done):
         self.memory.add(state, action, reward, next_state, done)
 
+    def _bellman_target(self, rewards, next_states, dones):
+        """DQN target: the target network both selects and evaluates the next action."""
+        next_q_values = self.target(next_states, training=False).numpy()
+        max_next_q = np.max(next_q_values, axis=1)
+        return rewards + self.gamma * (1.0 - dones) * max_next_q
+
     def learn(self):
         if len(self.memory) < self.batch_size:
             return None
@@ -107,12 +113,7 @@ class DQNAgent:
 
         # Current Q(s,a) predictions from the online network.
         all_current_q = self.online(states, training=False).numpy()
-        current_q = all_current_q[np.arange(self.batch_size), actions]
-
-        # Bellman targets from the target network.
-        next_q_values = self.target(next_states, training=False).numpy()
-        max_next_q = np.max(next_q_values, axis=1)
-        target_q = rewards + self.gamma * (1.0 - dones) * max_next_q
+        target_q = self._bellman_target(rewards, next_states, dones)
 
         # Only the chosen action's target is changed; other action targets remain
         # at their current predictions. Keras performs the gradient update.
@@ -135,10 +136,14 @@ class DQNAgent:
     def end_episode(self):
         self.epsilon = max(self.epsilon_min, self.epsilon * self.epsilon_decay)
 
+    def set_learning_rate(self, learning_rate):
+        self.online.optimizer.learning_rate = float(learning_rate)
+
     def save(self, path):
         # .keras is TensorFlow/Keras' native model format.
         self.online.save(path)
 
     def load(self, path):
         self.online = keras.models.load_model(path)
+        self.target = keras.models.clone_model(self.online)
         self.target.set_weights(self.online.get_weights())
