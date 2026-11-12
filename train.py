@@ -1,5 +1,6 @@
 import os
 import csv
+import json
 import numpy as np
 import gymnasium as gym
 import highway_env
@@ -11,7 +12,7 @@ from src.safety_shield import SafetySheild, ego_speed, ego_target_speed
 
 # Exploration falls from EPSILON_START to EPSILON_MIN across this many episodes.
 # After that the policy is nearly greedy, which is when the success rate can flatten.
-EPISODES = 1000
+EPISODES = 2000
 EXPLORE_EPISODES = 800
 MAX_STEPS = 200
 GAMMA = 0.99
@@ -68,7 +69,34 @@ def episode_outcome(env):
     return collision, arrived
 
 
-def run_episode(env, agent, shield, explore, train, seed=None):
+def actual_min_center_distance(env):
+    """Return the smallest ego-to-other center distance after a step."""
+    road = getattr(env.unwrapped, "road", None)
+    ego = getattr(env.unwrapped, "vehicle", None)
+    if road is None or ego is None:
+        return None
+    distances = []
+    for vehicle in getattr(road, "vehicles", []):
+        if vehicle is ego:
+            continue
+        try:
+            distance = float(np.linalg.norm(
+                np.asarray(vehicle.position, dtype=float)
+                - np.asarray(ego.position, dtype=float)
+            ))
+            distances.append(distance)
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return min(distances) if distances else None
+
+
+def append_collision_diagnostic(path, record):
+    """Append one collision event as a valid JSON Lines record."""
+    with open(path, "a", encoding="utf-8") as file:
+        file.write(json.dumps(record, allow_nan=False) + "\n")
+
+
+def run_episode(env, agent, shield, explore, train, episode_number, collision_log_path, seed=None):
     if seed is None:
         obs, _ = env.reset()
     else:
@@ -81,13 +109,57 @@ def run_episode(env, agent, shield, explore, train, seed=None):
 
     for step in range(MAX_STEPS):
         proposed_action = agent.act(state, explore=explore)
+        current_speed = ego_speed(env)
+        held_speed = ego_target_speed(env, obs)
         executed_action = shield.filter_action(
             obs=obs,
             proposed_action=proposed_action,
-            current_speed=ego_speed(env),
-            held_target_speed=ego_target_speed(env, obs),
+            current_speed=current_speed,
+            held_target_speed=held_speed,
+            env=env,
         )
+        # Snapshot the original DQN proposal prediction before stepping.
+        proposed_distance = shield.last_proposed_min_distance
+        proposed_closest_vehicle = shield.last_proposed_closest_vehicle
+        proposed_prediction_mode = shield.last_proposed_prediction_mode
+
         next_obs, reward, terminated, truncated, _info = env.step(executed_action)
+        ego_after_step = env.unwrapped.vehicle
+        if ego_after_step is not None and bool(getattr(ego_after_step, "crashed", False)):
+            record = {
+                "episode": int(episode_number),
+                "episode_step": int(step),
+                "proposed_action": int(proposed_action),
+                "executed_action": int(executed_action),
+                "shield_intervened": bool(executed_action != proposed_action),
+                "current_speed_before_action": float(current_speed),
+                "held_target_speed_before_action": float(held_speed),
+                "predicted_min_distance_for_proposal": (
+                    float(proposed_distance) if np.isfinite(proposed_distance) else None
+                ),
+                "predicted_min_clearance_for_proposal": (
+                    float(shield.last_proposed_min_clearance)
+                    if np.isfinite(shield.last_proposed_min_clearance) else None
+                ),
+                "estimated_braking_distance_for_proposal": float(shield.last_proposed_braking_distance),
+                "selected_action_min_clearance": (
+                    float(shield.last_executed_min_clearance)
+                    if np.isfinite(shield.last_executed_min_clearance) else None
+                ),
+                "all_candidate_actions_predicted_unsafe": bool(shield.last_all_actions_unsafe),
+                "predicted_closest_vehicle_id": (
+                    int(proposed_closest_vehicle) if proposed_closest_vehicle is not None else None
+                ),
+                "prediction_mode": str(proposed_prediction_mode),
+                "safety_distance": float(shield.safety_distance),
+                "geometry_margin": float(shield.geometry_margin),
+                "prediction_horizon": float(shield.horizon),
+                "prediction_dt": float(shield.prediction_dt),
+                "actual_min_center_distance_after_step": actual_min_center_distance(env),
+                "observation_before_action": np.asarray(obs, dtype=float).tolist(),
+                "observation_after_action": np.asarray(next_obs, dtype=float).tolist(),
+            }
+            append_collision_diagnostic(collision_log_path, record)
         next_state = observation_to_state(next_obs)
         done = terminated or truncated
 
@@ -127,32 +199,89 @@ def write_history(path, rows):
         writer.writerows(rows)
 
 
-def save_plot(path, rows):
+def save_training_plots(results_dir, rows):
+    """Save separate success-rate and epsilon plots from the training history."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     episodes = [int(row["episode"]) for row in rows]
-    rates = [float(row["success_rate_100"]) for row in rows]
-    best_index = int(np.argmax(rates))
+    successes = [int(row["success"]) for row in rows]
+    epsilons = [float(row["epsilon"]) for row in rows]
 
-    fig, ax = plt.subplots(figsize=(8, 4))
-    ax.plot(episodes, rates, label=f"success rate (last {WINDOW} episodes)")
-    ax.axvline(
-        episodes[best_index],
-        color="0.45",
-        linestyle="--",
-        label=f"best, episode {episodes[best_index]}",
-    )
-    ax.scatter([episodes[best_index]], [rates[best_index]], zorder=3)
-    ax.set_ylim(-0.05, 1.05)
-    ax.set_xlabel("training episode")
-    ax.set_ylabel("success rate")
+    # Success rate in non-overlapping blocks of 50 episodes.
+    block_size = 50
+    block_labels = []
+    block_rates = []
+    for start_index in range(0, len(successes), block_size):
+        block = successes[start_index:start_index + block_size]
+        first_episode = start_index + 1
+        last_episode = start_index + len(block)
+        block_labels.append(f"{first_episode}–{last_episode}")
+        block_rates.append(float(np.mean(block)))
+
+    success_path = os.path.join(results_dir, "training_success_rate.png")
+    fig, ax = plt.subplots(figsize=(9, 5))
+    bars = ax.bar(block_labels, block_rates)
+    ax.set_title("Success rate across training")
+    ax.set_xlabel("Training episodes")
+    ax.set_ylabel("Success rate")
+    ax.set_ylim(0, 1)
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda value, _: f"{value:.0%}"))
+    ax.grid(axis="y", linestyle="--", alpha=0.3)
+    ax.set_axisbelow(True)
+    for bar, rate in zip(bars, block_rates):
+        ax.annotate(
+            f"{rate:.0%}",
+            (bar.get_x() + bar.get_width() / 2, bar.get_height()),
+            ha="center",
+            va="bottom",
+            xytext=(0, 4),
+            textcoords="offset points",
+        )
+    fig.tight_layout()
+    fig.savefig(success_path, dpi=160)
+    plt.close(fig)
+
+    # Safety-shield interventions per training episode.
+    interventions = [int(row["shield_interventions"]) for row in rows]
+    intervention_path = os.path.join(results_dir, "training_shield_interventions.png")
+    fig, ax = plt.subplots(figsize=(10, 5))
+    ax.plot(episodes, interventions, linewidth=1.5, alpha=0.75, label="Interventions per episode")
+    if len(interventions) >= 5:
+        rolling_interventions = [
+            float(np.mean(interventions[max(0, i - 4):i + 1]))
+            for i in range(len(interventions))
+        ]
+        ax.plot(episodes, rolling_interventions, linewidth=2.2, label="5-episode moving average")
+    ax.set_title("Safety-shield interventions during training")
+    ax.set_xlabel("Training episode")
+    ax.set_ylabel("Number of overridden actions")
+    ax.set_xlim(1, max(EPISODES, episodes[-1]))
+    ax.set_ylim(bottom=0)
+    ax.grid(True, linestyle="--", alpha=0.3)
     ax.legend()
     fig.tight_layout()
-    fig.savefig(path)
+    fig.savefig(intervention_path, dpi=160)
     plt.close(fig)
+
+    # Epsilon across every completed training episode.
+    epsilon_path = os.path.join(results_dir, "training_epsilon.png")
+    fig, ax = plt.subplots(figsize=(9, 5))
+    ax.plot(episodes, epsilons, linewidth=2, label="Epsilon")
+    ax.set_title("Epsilon during training")
+    ax.set_xlabel("Training episode")
+    ax.set_ylabel("Epsilon")
+    ax.set_xlim(1, max(EPISODES, episodes[-1]))
+    ax.set_ylim(0, 1.05)
+    ax.grid(True, linestyle="--", alpha=0.3)
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(epsilon_path, dpi=160)
+    plt.close(fig)
+
+    return success_path, epsilon_path, intervention_path
 
 
 def main(agent_cls=None, prefix="dqn", results_dir=None):
@@ -160,6 +289,11 @@ def main(agent_cls=None, prefix="dqn", results_dir=None):
         agent_cls = DQNAgent
     results_dir = RESULTS if results_dir is None else results_dir
     os.makedirs(results_dir, exist_ok=True)
+    collision_log_path = os.path.join(results_dir, "collision_diagnostics.jsonl")
+    # Start a fresh log for every run so old collision records cannot be mistaken
+    # for records generated by this experiment.
+    with open(collision_log_path, "w", encoding="utf-8"):
+        pass
 
     env = gym.make("intersection-v1", config=CONFIG)
     obs, _ = env.reset(seed=SEED)
@@ -177,15 +311,17 @@ def main(agent_cls=None, prefix="dqn", results_dir=None):
     )
     shield = SafetySheild(
         target_speeds=CONFIG["action"]["target_speeds"],
-        horizon=2.0,
+        horizon=3.0,
         safe_distance=5.0,
+        prediction_dt=0.1,
+        max_deceleration=4.0,
+        max_acceleration=3.0,
+        reaction_time=0.2,
     )
 
     history_path = os.path.join(results_dir, f"{prefix}_training_history.csv")
     model_path = os.path.join(results_dir, f"{prefix}_model.keras")
     best_model_path = os.path.join(results_dir, f"{prefix}_model_best.keras")
-    plot_name = "training_curve.png" if prefix == "dqn" else f"{prefix}_training_curve.png"
-    plot_path = os.path.join(results_dir, plot_name)
     rows = []
     rewards = []
     successes = []
@@ -195,11 +331,17 @@ def main(agent_cls=None, prefix="dqn", results_dir=None):
 
     try:
         for episode in range(1, EPISODES + 1):
-            agent.epsilon = exploration_rate(episode)
+#            agent.epsilon = exploration_rate(episode)
             if not slowed_learning and episode >= EXPLORE_EPISODES:
                 agent.set_learning_rate(LATE_LEARNING_RATE)
                 slowed_learning = True
-            stats = run_episode(env, agent, shield, explore=True, train=True)
+            stats = run_episode(
+                env, agent, shield, explore=True, train=True,
+                episode_number=episode,
+                collision_log_path=collision_log_path,
+            )
+
+            agent.end_episode()
 
             rewards.append(stats["reward"])
             successes.append(stats["success"])
@@ -235,8 +377,10 @@ def main(agent_cls=None, prefix="dqn", results_dir=None):
             if episode % PLOT_EVERY == 0:
                 agent.save(model_path)
                 write_history(history_path, rows)
-                save_plot(plot_path, rows)
-                print(f"Updated success-rate graph: {plot_path}")
+                success_plot_path, epsilon_plot_path, intervention_plot_path = save_training_plots(results_dir, rows)
+                print(f"Updated success-rate graph:       {success_plot_path}")
+                print(f"Updated epsilon graph:             {epsilon_plot_path}")
+                print(f"Updated shield-intervention graph: {intervention_plot_path}")
 
     except KeyboardInterrupt:
         stopped = "interrupted"
@@ -244,13 +388,16 @@ def main(agent_cls=None, prefix="dqn", results_dir=None):
     finally:
         if rows:
             write_history(history_path, rows)
-            save_plot(plot_path, rows)
+            success_plot_path, epsilon_plot_path, intervention_plot_path = save_training_plots(results_dir, rows)
             agent.save(model_path)
         env.close()
 
     print(f"\nStopped because training {stopped}.")
     print(f"Training history: {history_path}")
-    print(f"Training curve:   {plot_path}")
+    print(f"Collision log:    {collision_log_path}")
+    print(f"Success-rate graph: {os.path.join(results_dir, 'training_success_rate.png')}")
+    print(f"Epsilon graph:      {os.path.join(results_dir, 'training_epsilon.png')}")
+    print(f"Shield interventions graph: {os.path.join(results_dir, 'training_shield_interventions.png')}")
     print(f"Saved model:      {model_path}")
     print(f"Best model:       {best_model_path}")
 
