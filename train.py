@@ -7,6 +7,7 @@ import highway_env
 
 from src.config import CONFIG
 from src.dqn_agent import DQNAgent
+from src.experiments import EXPERIMENTS, get_experiment
 from src.observation import observation_to_state
 from src.safety_shield import SafetySheild, ego_speed, ego_target_speed
 
@@ -111,17 +112,16 @@ def run_episode(env, agent, shield, explore, train, episode_number, collision_lo
         proposed_action = agent.act(state, explore=explore)
         current_speed = ego_speed(env)
         held_speed = ego_target_speed(env, obs)
-        executed_action = shield.filter_action(
-            obs=obs,
-            proposed_action=proposed_action,
-            current_speed=current_speed,
-            held_target_speed=held_speed,
-            env=env,
-        )
-        # Snapshot the original DQN proposal prediction before stepping.
-        proposed_distance = shield.last_proposed_min_distance
-        proposed_closest_vehicle = shield.last_proposed_closest_vehicle
-        proposed_prediction_mode = shield.last_proposed_prediction_mode
+        if shield is None:
+            executed_action = proposed_action
+        else:
+            executed_action = shield.filter_action(
+                obs=obs,
+                proposed_action=proposed_action,
+                current_speed=current_speed,
+                held_target_speed=held_speed,
+                env=env,
+            )
 
         next_obs, reward, terminated, truncated, _info = env.step(executed_action)
         ego_after_step = env.unwrapped.vehicle
@@ -131,40 +131,60 @@ def run_episode(env, agent, shield, explore, train, episode_number, collision_lo
                 "episode_step": int(step),
                 "proposed_action": int(proposed_action),
                 "executed_action": int(executed_action),
+                "shield_enabled": shield is not None,
                 "shield_intervened": bool(executed_action != proposed_action),
                 "current_speed_before_action": float(current_speed),
                 "held_target_speed_before_action": float(held_speed),
-                "predicted_min_distance_for_proposal": (
-                    float(proposed_distance) if np.isfinite(proposed_distance) else None
-                ),
-                "predicted_min_clearance_for_proposal": (
-                    float(shield.last_proposed_min_clearance)
-                    if np.isfinite(shield.last_proposed_min_clearance) else None
-                ),
-                "estimated_braking_distance_for_proposal": float(shield.last_proposed_braking_distance),
-                "selected_action_min_clearance": (
-                    float(shield.last_executed_min_clearance)
-                    if np.isfinite(shield.last_executed_min_clearance) else None
-                ),
-                "all_candidate_actions_predicted_unsafe": bool(shield.last_all_actions_unsafe),
-                "predicted_closest_vehicle_id": (
-                    int(proposed_closest_vehicle) if proposed_closest_vehicle is not None else None
-                ),
-                "prediction_mode": str(proposed_prediction_mode),
-                "safety_distance": float(shield.safety_distance),
-                "geometry_margin": float(shield.geometry_margin),
-                "prediction_horizon": float(shield.horizon),
-                "prediction_dt": float(shield.prediction_dt),
                 "actual_min_center_distance_after_step": actual_min_center_distance(env),
                 "observation_before_action": np.asarray(obs, dtype=float).tolist(),
                 "observation_after_action": np.asarray(next_obs, dtype=float).tolist(),
             }
+            if shield is None:
+                record.update({
+                    "predicted_min_distance_for_proposal": None,
+                    "predicted_min_clearance_for_proposal": None,
+                    "estimated_braking_distance_for_proposal": None,
+                    "selected_action_min_clearance": None,
+                    "all_candidate_actions_predicted_unsafe": None,
+                    "predicted_closest_vehicle_id": None,
+                    "prediction_mode": None,
+                    "safety_distance": None,
+                    "geometry_margin": None,
+                    "prediction_horizon": None,
+                    "prediction_dt": None,
+                })
+            else:
+                proposed_distance = shield.last_proposed_min_distance
+                proposed_closest_vehicle = shield.last_proposed_closest_vehicle
+                record.update({
+                    "predicted_min_distance_for_proposal": (
+                        float(proposed_distance) if np.isfinite(proposed_distance) else None
+                    ),
+                    "predicted_min_clearance_for_proposal": (
+                        float(shield.last_proposed_min_clearance)
+                        if np.isfinite(shield.last_proposed_min_clearance) else None
+                    ),
+                    "estimated_braking_distance_for_proposal": float(shield.last_proposed_braking_distance),
+                    "selected_action_min_clearance": (
+                        float(shield.last_executed_min_clearance)
+                        if np.isfinite(shield.last_executed_min_clearance) else None
+                    ),
+                    "all_candidate_actions_predicted_unsafe": bool(shield.last_all_actions_unsafe),
+                    "predicted_closest_vehicle_id": (
+                        int(proposed_closest_vehicle) if proposed_closest_vehicle is not None else None
+                    ),
+                    "prediction_mode": str(shield.last_proposed_prediction_mode),
+                    "safety_distance": float(shield.safety_distance),
+                    "geometry_margin": float(shield.geometry_margin),
+                    "prediction_horizon": float(shield.horizon),
+                    "prediction_dt": float(shield.prediction_dt),
+                })
             append_collision_diagnostic(collision_log_path, record)
         next_state = observation_to_state(next_obs)
         done = terminated or truncated
 
         if train:
-            if executed_action != proposed_action:
+            if shield is not None and executed_action != proposed_action:
                 agent.remember(state, proposed_action, SHIELD_PENALTY, next_state, True)
             agent.remember(state, executed_action, reward, next_state, done)
             loss = agent.learn()
@@ -284,11 +304,37 @@ def save_training_plots(results_dir, rows):
     return success_path, epsilon_path, intervention_path
 
 
-def main(agent_cls=None, prefix="dqn", results_dir=None):
+def main(
+    agent_cls=None,
+    prefix="dqn",
+    results_dir=None,
+    use_shield=True,
+    label=None,
+    learning_rate=None,
+    late_learning_rate=None,
+):
     if agent_cls is None:
         agent_cls = DQNAgent
+    if learning_rate is None:
+        learning_rate = LEARNING_RATE
+    if late_learning_rate is None:
+        late_learning_rate = LATE_LEARNING_RATE
     results_dir = RESULTS if results_dir is None else results_dir
     os.makedirs(results_dir, exist_ok=True)
+    with open(os.path.join(results_dir, "experiment_config.txt"), "w", encoding="utf-8") as file:
+        file.write(f"label: {label or prefix}\n")
+        file.write(f"agent: {agent_cls.__name__}\n")
+        file.write(f"shield: {'on' if use_shield else 'off'}\n")
+        file.write(f"episodes: {EPISODES}\n")
+        file.write(f"max_steps: {MAX_STEPS}\n")
+        file.write(f"seed: {SEED}\n")
+        file.write(f"gamma: {GAMMA}\n")
+        file.write(f"learning_rate: {learning_rate}\n")
+        file.write(f"late_learning_rate: {late_learning_rate}\n")
+        file.write(f"explore_episodes: {EXPLORE_EPISODES}\n")
+        file.write(f"epsilon_start: {EPSILON_START}\n")
+        file.write(f"epsilon_min: {EPSILON_MIN}\n")
+        file.write(f"batch_size: {BATCH_SIZE}\n")
     collision_log_path = os.path.join(results_dir, "collision_diagnostics.jsonl")
     # Start a fresh log for every run so old collision records cannot be mistaken
     # for records generated by this experiment.
@@ -301,7 +347,7 @@ def main(agent_cls=None, prefix="dqn", results_dir=None):
     agent = agent_cls(
         state_dim=state.size,
         n_actions=env.action_space.n,
-        learning_rate=LEARNING_RATE,
+        learning_rate=learning_rate,
         gamma=GAMMA,
         epsilon_start=EPSILON_START,
         epsilon_min=EPSILON_MIN,
@@ -309,19 +355,23 @@ def main(agent_cls=None, prefix="dqn", results_dir=None):
         target_update_every=250,
         seed=SEED,
     )
-    shield = SafetySheild(
-        target_speeds=CONFIG["action"]["target_speeds"],
-        horizon=3.0,
-        safe_distance=5.0,
-        prediction_dt=0.1,
-        max_deceleration=4.0,
-        max_acceleration=3.0,
-        reaction_time=0.2,
-    )
+    if use_shield:
+        shield = SafetySheild(
+            target_speeds=CONFIG["action"]["target_speeds"],
+            horizon=3.0,
+            safe_distance=5.0,
+            prediction_dt=0.1,
+            max_deceleration=4.0,
+            max_acceleration=3.0,
+            reaction_time=0.2,
+        )
+    else:
+        shield = None
 
     history_path = os.path.join(results_dir, f"{prefix}_training_history.csv")
-    model_path = os.path.join(results_dir, f"{prefix}_model.keras")
-    best_model_path = os.path.join(results_dir, f"{prefix}_model_best.keras")
+    extension = getattr(agent, "checkpoint_extension", ".keras")
+    model_path = os.path.join(results_dir, f"{prefix}_model{extension}")
+    best_model_path = os.path.join(results_dir, f"{prefix}_model_best{extension}")
     rows = []
     rewards = []
     successes = []
@@ -333,7 +383,7 @@ def main(agent_cls=None, prefix="dqn", results_dir=None):
         for episode in range(1, EPISODES + 1):
 #            agent.epsilon = exploration_rate(episode)
             if not slowed_learning and episode >= EXPLORE_EPISODES:
-                agent.set_learning_rate(LATE_LEARNING_RATE)
+                agent.set_learning_rate(late_learning_rate)
                 slowed_learning = True
             stats = run_episode(
                 env, agent, shield, explore=True, train=True,
@@ -402,5 +452,31 @@ def main(agent_cls=None, prefix="dqn", results_dir=None):
     print(f"Best model:       {best_model_path}")
 
 
+def run_experiment(name):
+    spec = get_experiment(name)
+    print(f"Training {spec['label']}.")
+    print(f"Shield: {'on' if spec['use_shield'] else 'off'}")
+    print(f"Saving training data to: {spec['training_dir']}")
+    main(
+        agent_cls=spec["agent_cls"],
+        prefix=spec["prefix"],
+        results_dir=spec["training_dir"],
+        use_shield=spec["use_shield"],
+        label=spec["label"],
+        learning_rate=spec.get("learning_rate"),
+        late_learning_rate=spec.get("late_learning_rate"),
+    )
+
+
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Train one intersection agent. Each name writes to its own results folder.",
+    )
+    parser.add_argument(
+        "experiment",
+        choices=list(EXPERIMENTS),
+        help="q_learning, dqn, or double_dqn, each with an optional _shield suffix",
+    )
+    run_experiment(parser.parse_args().experiment)
