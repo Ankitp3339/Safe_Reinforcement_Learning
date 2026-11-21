@@ -2,10 +2,10 @@ Evaluation summary
 ==================
 Experiment: Q-learning
 Model: /home/sanjay/Desktop/Safe_Reinforcement_Learning/results/q_learning/q_learning_model_best.npz
-Episodes: 20
+Episodes: 100
 Safety shield: off
-Mean reward: 10.95
-Successful safe-arrival rate: 95.0%
-Arrival rate (including any collision): 95.0%
-Collision rate: 0.0%
-Safe but incomplete rate: 5.0%
+Mean reward: 8.38
+Successful safe-arrival rate: 88.0%
+Arrival rate (including any collision): 88.0%
+Collision rate: 12.0%
+Safe but incomplete rate: 0.0%

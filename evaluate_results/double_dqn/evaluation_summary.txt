@@ -2,10 +2,10 @@ Evaluation summary
 ==================
 Experiment: Double DQN
 Model: /home/sanjay/Desktop/Safe_Reinforcement_Learning/results/double_dqn/double_dqn_model_best.keras
-Episodes: 20
+Episodes: 100
 Safety shield: off
-Mean reward: 4.66
-Successful safe-arrival rate: 70.0%
-Arrival rate (including any collision): 70.0%
-Collision rate: 25.0%
-Safe but incomplete rate: 5.0%
+Mean reward: 5.74
+Successful safe-arrival rate: 77.0%
+Arrival rate (including any collision): 77.0%
+Collision rate: 23.0%
+Safe but incomplete rate: 0.0%

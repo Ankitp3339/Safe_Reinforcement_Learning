@@ -13,9 +13,9 @@ from src.safety_shield import SafetySheild, ego_speed, ego_target_speed
 
 # Exploration falls from EPSILON_START to EPSILON_MIN across this many episodes.
 # After that the policy is nearly greedy, which is when the success rate can flatten.
-EPISODES = 2000
+EPISODES = 5000
 EXPLORE_EPISODES = 800
-MAX_STEPS = 200
+MAX_STEPS = 300
 GAMMA = 0.99
 LEARNING_RATE = 1e-4
 # Applied once exploration has finished, so later updates do not overwrite the policy.

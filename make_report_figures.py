@@ -218,7 +218,7 @@ def main():
         ),
         plot_outcomes(
             training_rows,
-            "Outcome of all 2,000 training episodes",
+            "Outcome of all 5,000 training episodes",
             "Share of training episodes",
             "fig4_training_outcomes.png",
         ),
