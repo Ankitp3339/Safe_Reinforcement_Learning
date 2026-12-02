@@ -24,3 +24,8 @@ results/
 # Local environment and OS files
 .env
 .DS_Store
+
+#evaluate_results from server
+evaluate_results/
+evaluate_backup.py
+train_backup
