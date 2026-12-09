@@ -1,12 +1,12 @@
 Evaluation summary
 ==================
 Experiment: DQN with shielding
-Model: /home/sanjay/Desktop/Safe_Reinforcement_Learning/results/dqn_shield/dqn_shield_model_best.keras
-Episodes: 100
+Model: /Users/ankit/Desktop/AAU/third_sem/master_thesis_topics/code/Safe_Reinforcement_Learning/results/dqn_shield/dqn_shield_model.keras
+Episodes: 10
 Safety shield: on
 Safety-shield prediction horizon: 3.00 seconds
-Mean reward: 5.68
-Successful safe-arrival rate: 77.0%
-Arrival rate (including any collision): 77.0%
-Collision rate: 21.0%
-Safe but incomplete rate: 2.0%
+Mean reward: 3.76
+Successful safe-arrival rate: 60.0%
+Arrival rate (including any collision): 60.0%
+Collision rate: 20.0%
+Safe but incomplete rate: 20.0%

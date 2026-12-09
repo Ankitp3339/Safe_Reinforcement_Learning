@@ -177,7 +177,7 @@ def save_evaluation_outputs(results_dir, rows, model_path, shield_horizon, use_s
 
 
 def main(
-    episodes=100,
+    episodes=1000,
     agent_cls=None,
     model_dir=None,
     prefix=None,
@@ -204,7 +204,7 @@ def main(
             f"No trained {prefix} model found in {model_dir}. Train that agent first."
         )
 
-    env = gym.make("intersection-v1", render_mode="human", config=CONFIG)
+    env = gym.make("intersection-v1", render_mode=None, config=CONFIG)
     obs, _ = env.reset()
     agent = agent_cls(state_dim=np.asarray(obs).size, n_actions=env.action_space.n)
     agent.load(model_path)

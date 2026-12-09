@@ -1,12 +1,12 @@
 Evaluation summary
 ==================
 Experiment: Q-learning with shielding
-Model: /home/sanjay/Desktop/Safe_Reinforcement_Learning/results/q_learning_shield/q_learning_shield_model_best.npz
-Episodes: 100
+Model: /Users/ankit/Desktop/AAU/third_sem/master_thesis_topics/code/Safe_Reinforcement_Learning/results/q_learning_shield/q_learning_shield_model.npz
+Episodes: 10
 Safety shield: on
 Safety-shield prediction horizon: 3.00 seconds
-Mean reward: 6.98
-Successful safe-arrival rate: 83.0%
-Arrival rate (including any collision): 83.0%
-Collision rate: 15.0%
-Safe but incomplete rate: 2.0%
+Mean reward: 2.37
+Successful safe-arrival rate: 60.0%
+Arrival rate (including any collision): 60.0%
+Collision rate: 30.0%
+Safe but incomplete rate: 10.0%

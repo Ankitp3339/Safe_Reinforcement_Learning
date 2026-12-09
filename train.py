@@ -5,7 +5,7 @@ import numpy as np
 import gymnasium as gym
 import highway_env
 
-from src.config import CONFIG
+from src.config import CONFIG, UNNECESSARY_STOP_CONFIG
 from src.dqn_agent import DQNAgent
 from src.experiments import EXPERIMENTS, get_experiment
 from src.observation import observation_to_state
@@ -13,7 +13,7 @@ from src.safety_shield import SafetySheild, ego_speed, ego_target_speed
 
 # Exploration falls from EPSILON_START to EPSILON_MIN across this many episodes.
 # After that the policy is nearly greedy, which is when the success rate can flatten.
-EPISODES = 5000
+EPISODES = 50
 EXPLORE_EPISODES = 800
 MAX_STEPS = 300
 GAMMA = 0.99
@@ -50,6 +50,8 @@ COLUMNS = [
     "arrived",
     "mean_loss",
     "shield_interventions",
+    "unnecessary_stop_steps",
+    "unnecessary_stop_penalty",
 ]
 
 
@@ -91,13 +93,38 @@ def actual_min_center_distance(env):
     return min(distances) if distances else None
 
 
+def road_ahead_is_clear(obs, predictor, env, current_speed):
+    """True if at least one forward-moving target speed is predicted safe."""
+    ego = getattr(env.unwrapped, "vehicle", None)
+    if ego is None or bool(getattr(ego, "crashed", False)):
+        return False
+    try:
+        if bool(env.unwrapped.has_arrived(ego)):
+            return False
+    except (AttributeError, TypeError):
+        pass
+
+    moving_targets = [
+        float(speed) for speed in CONFIG["action"]["target_speeds"]
+        if float(speed) > UNNECESSARY_STOP_CONFIG["speed_threshold"]
+    ]
+    for target_speed in moving_targets:
+        clearance, _, _, _, _ = predictor._evaluate_candidate(
+            obs=obs, target_speed=target_speed,
+            current_speed=current_speed, env=env,
+        )
+        if clearance >= 0.0:
+            return True
+    return False
+
+
 def append_collision_diagnostic(path, record):
     """Append one collision event as a valid JSON Lines record."""
     with open(path, "a", encoding="utf-8") as file:
         file.write(json.dumps(record, allow_nan=False) + "\n")
 
 
-def run_episode(env, agent, shield, explore, train, episode_number, collision_log_path, seed=None):
+def run_episode(env, agent, shield, stop_predictor, explore, train, episode_number, collision_log_path, seed=None):
     if seed is None:
         obs, _ = env.reset()
     else:
@@ -106,6 +133,11 @@ def run_episode(env, agent, shield, explore, train, episode_number, collision_lo
     episode_reward = 0.0
     losses = []
     episode_interventions = 0
+    stationary_clear_time = 0.0
+    unnecessary_stop_steps = 0
+    unnecessary_stop_penalty_total = 0.0
+    policy_frequency = float(env.unwrapped.config.get("policy_frequency", 1.0))
+    simulation_step_seconds = 1.0 / max(policy_frequency, 1e-9)
     step = 0
 
     for step in range(MAX_STEPS):
@@ -125,6 +157,28 @@ def run_episode(env, agent, shield, explore, train, episode_number, collision_lo
 
         next_obs, reward, terminated, truncated, _info = env.step(executed_action)
         ego_after_step = env.unwrapped.vehicle
+
+        # Penalise only sustained stopping when a forward action is predicted
+        # to have a clear path. Necessary safety stops receive no penalty.
+        stop_penalty = 0.0
+        if UNNECESSARY_STOP_CONFIG["enabled"] and ego_after_step is not None:
+            speed_after_step = float(getattr(ego_after_step, "speed", 0.0))
+            stationary = speed_after_step < UNNECESSARY_STOP_CONFIG["speed_threshold"]
+            clear_ahead = road_ahead_is_clear(
+                obs=next_obs, predictor=stop_predictor, env=env,
+                current_speed=speed_after_step,
+            ) if stationary else False
+            if stationary and clear_ahead:
+                stationary_clear_time += simulation_step_seconds
+                if stationary_clear_time > UNNECESSARY_STOP_CONFIG["minimum_stationary_time"]:
+                    stop_penalty = float(UNNECESSARY_STOP_CONFIG["penalty_per_step"])
+                    unnecessary_stop_steps += 1
+                    unnecessary_stop_penalty_total += stop_penalty
+            else:
+                stationary_clear_time = 0.0
+        else:
+            stationary_clear_time = 0.0
+        reward = float(reward) + stop_penalty
         if ego_after_step is not None and bool(getattr(ego_after_step, "crashed", False)):
             record = {
                 "episode": int(episode_number),
@@ -209,6 +263,8 @@ def run_episode(env, agent, shield, explore, train, episode_number, collision_lo
         "success": int(arrived == 1 and collision == 0),
         "mean_loss": float(np.mean(losses)) if losses else 0.0,
         "shield_interventions": episode_interventions,
+        "unnecessary_stop_steps": unnecessary_stop_steps,
+        "unnecessary_stop_penalty": unnecessary_stop_penalty_total,
     }
 
 
@@ -312,6 +368,7 @@ def main(
     label=None,
     learning_rate=None,
     late_learning_rate=None,
+    episodes=EPISODES,
 ):
     if agent_cls is None:
         agent_cls = DQNAgent
@@ -325,7 +382,7 @@ def main(
         file.write(f"label: {label or prefix}\n")
         file.write(f"agent: {agent_cls.__name__}\n")
         file.write(f"shield: {'on' if use_shield else 'off'}\n")
-        file.write(f"episodes: {EPISODES}\n")
+        file.write(f"episodes: {episodes}\n")
         file.write(f"max_steps: {MAX_STEPS}\n")
         file.write(f"seed: {SEED}\n")
         file.write(f"gamma: {GAMMA}\n")
@@ -335,6 +392,7 @@ def main(
         file.write(f"epsilon_start: {EPSILON_START}\n")
         file.write(f"epsilon_min: {EPSILON_MIN}\n")
         file.write(f"batch_size: {BATCH_SIZE}\n")
+        file.write(f"unnecessary_stop_config: {UNNECESSARY_STOP_CONFIG}\n")
     collision_log_path = os.path.join(results_dir, "collision_diagnostics.jsonl")
     # Start a fresh log for every run so old collision records cannot be mistaken
     # for records generated by this experiment.
@@ -354,6 +412,17 @@ def main(
         batch_size=BATCH_SIZE,
         target_update_every=250,
         seed=SEED,
+    )
+    # Always create a predictor for stop-penalty checks, including runs
+    # without the safety shield. This keeps the reward rule consistent.
+    stop_predictor = SafetySheild(
+        target_speeds=CONFIG["action"]["target_speeds"],
+        horizon=UNNECESSARY_STOP_CONFIG["prediction_horizon"],
+        safe_distance=UNNECESSARY_STOP_CONFIG["safe_distance"],
+        prediction_dt=UNNECESSARY_STOP_CONFIG["prediction_dt"],
+        max_deceleration=4.0,
+        max_acceleration=3.0,
+        reaction_time=0.2,
     )
     if use_shield:
         shield = SafetySheild(
@@ -380,13 +449,13 @@ def main(
     stopped = "finished the episode budget"
 
     try:
-        for episode in range(1, EPISODES + 1):
-#            agent.epsilon = exploration_rate(episode)
+        for episode in range(1, episodes + 1):
+            agent.epsilon = exploration_rate(episode)
             if not slowed_learning and episode >= EXPLORE_EPISODES:
                 agent.set_learning_rate(late_learning_rate)
                 slowed_learning = True
             stats = run_episode(
-                env, agent, shield, explore=True, train=True,
+                env, agent, shield, stop_predictor, explore=True, train=True,
                 episode_number=episode,
                 collision_log_path=collision_log_path,
             )
@@ -410,6 +479,8 @@ def main(
                 "arrived": stats["arrived"],
                 "mean_loss": stats["mean_loss"],
                 "shield_interventions": stats["shield_interventions"],
+                "unnecessary_stop_steps": stats["unnecessary_stop_steps"],
+                "unnecessary_stop_penalty": stats["unnecessary_stop_penalty"],
             })
 
             if episode >= WINDOW and success_rate > best_rate:
@@ -452,7 +523,7 @@ def main(
     print(f"Best model:       {best_model_path}")
 
 
-def run_experiment(name):
+def run_experiment(name, episodes=EPISODES):
     spec = get_experiment(name)
     print(f"Training {spec['label']}.")
     print(f"Shield: {'on' if spec['use_shield'] else 'off'}")
@@ -465,6 +536,7 @@ def run_experiment(name):
         label=spec["label"],
         learning_rate=spec.get("learning_rate"),
         late_learning_rate=spec.get("late_learning_rate"),
+        episodes=episodes,
     )
 
 
@@ -474,9 +546,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Train one intersection agent. Each name writes to its own results folder.",
     )
+
     parser.add_argument(
         "experiment",
         choices=list(EXPERIMENTS),
         help="q_learning, dqn, or double_dqn, each with an optional _shield suffix",
     )
-    run_experiment(parser.parse_args().experiment)
+
+    parser.add_argument(
+    "--episodes",
+    type=int,
+    default=EPISODES,
+    help="Number of training episodes",
+        )
+    
+    args = parser.parse_args()
+    run_experiment(args.experiment, episodes=args.episodes)

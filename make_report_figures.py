@@ -145,6 +145,47 @@ def plot_outcomes(rows_for, title, ylabel, filename):
     return path
 
 
+
+def plot_evaluation_metric(rows_for, key, title, ylabel, filename):
+    """Compare a per-episode evaluation metric across all six experiments."""
+    labels = []
+    means = []
+    stds = []
+    for base, learner_label in LEARNERS:
+        for shielded in (False, True):
+            name = f"{base}_shield" if shielded else base
+            rows = rows_for(name)
+            if not rows:
+                raise ValueError(f"No evaluation episodes found for {name}")
+            values = column(rows, key)
+            labels.append(f"{learner_label}\n{'shield' if shielded else 'no shield'}")
+            means.append(float(np.mean(values)))
+            stds.append(float(np.std(values, ddof=1)) if len(values) > 1 else 0.0)
+
+    fig, ax = plt.subplots(figsize=(11, 4.8))
+    positions = np.arange(len(labels))
+    colors = [SHIELD_STYLE[shielded]["color"] for _ in LEARNERS for shielded in (False, True)]
+    bars = ax.bar(positions, means, yerr=stds, capsize=4, color=colors, width=0.68)
+    ax.set_xticks(positions, labels)
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.grid(axis="y", linestyle="--", alpha=0.3)
+    ax.set_axisbelow(True)
+    for bar, mean in zip(bars, means):
+        offset = 0.01 * max(1.0, max(means))
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            bar.get_height() + offset,
+            f"{mean:.2f}",
+            ha="center", va="bottom", fontsize=9,
+        )
+    fig.tight_layout()
+    path = os.path.join(FIGURES, filename)
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
+    return path
+
+
 def plot_training_interventions(filename):
     fig, ax = plt.subplots(figsize=(9, 4.2))
     colors = ["#4C72B0", "#DD8452", "#55A868"]
@@ -228,6 +269,20 @@ def main():
             "Outcome of greedy evaluation episodes (best checkpoint)",
             "Share of evaluation episodes",
             "fig6_evaluation_outcomes.png",
+        ),
+        plot_evaluation_metric(
+            evaluation_rows,
+            "reward",
+            "Mean reward during greedy evaluation (mean ± standard deviation)",
+            "Mean episode reward",
+            "fig7_evaluation_reward_comparison.png",
+        ),
+        plot_evaluation_metric(
+            evaluation_rows,
+            "steps",
+            "Episode length during greedy evaluation (mean ± standard deviation)",
+            "Steps per episode",
+            "fig8_evaluation_episode_length_comparison.png",
         ),
     ]
     for path in paths:
