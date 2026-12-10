@@ -5,7 +5,7 @@ import numpy as np
 import gymnasium as gym
 import highway_env
 
-from src.config import CONFIG
+from src.config import CONFIG, UNNECESSARY_STOP_CONFIG
 from src.dqn_agent import DQNAgent
 from src.experiments import EXPERIMENTS, get_experiment
 from src.observation import observation_to_state
@@ -31,7 +31,11 @@ def save_evaluation_outputs(results_dir, rows, model_path, shield_horizon, use_s
 
     os.makedirs(results_dir, exist_ok=True)
     csv_path = os.path.join(results_dir, "evaluation_history.csv")
-    columns = ["episode", "reward", "collision", "arrived", "success", "steps", "shield_interventions"]
+    columns = [
+        "episode", "reward", "environment_reward", "unnecessary_stop_steps",
+        "unnecessary_stop_penalty", "collision", "arrived", "success", "steps",
+        "shield_interventions",
+    ]
     with open(csv_path, "w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=columns)
         writer.writeheader()
@@ -72,7 +76,13 @@ def save_evaluation_outputs(results_dir, rows, model_path, shield_horizon, use_s
             file.write(f"Safety-shield prediction horizon: {shield_horizon:.2f} seconds\n")
         else:
             file.write("Safety shield: off\n")
-        file.write(f"Mean reward: {mean_reward:.2f}\n")
+        mean_environment_reward = float(np.mean([row["environment_reward"] for row in rows])) if count else 0.0
+        total_stop_penalty = float(sum(row["unnecessary_stop_penalty"] for row in rows))
+        total_stop_steps = int(sum(row["unnecessary_stop_steps"] for row in rows))
+        file.write(f"Mean reward (environment + stopping penalty): {mean_reward:.2f}\n")
+        file.write(f"Mean environment reward (before stopping penalty): {mean_environment_reward:.2f}\n")
+        file.write(f"Unnecessary-stop penalty total: {total_stop_penalty:.2f}\n")
+        file.write(f"Unnecessary-stop steps: {total_stop_steps}\n")
         file.write(f"Successful safe-arrival rate: {success_rate:.1%}\n")
         file.write(f"Arrival rate (including any collision): {arrival_rate:.1%}\n")
         file.write(f"Collision rate: {collision_rate:.1%}\n")
@@ -125,12 +135,12 @@ def save_evaluation_outputs(results_dir, rows, model_path, shield_horizon, use_s
 
     # 3. Reward earned in each evaluation episode.
     fig, ax = plt.subplots(figsize=(10, 5))
-    ax.plot(episode_numbers, rewards, marker="o", linewidth=1.5, label="Episode reward")
+    ax.plot(episode_numbers, rewards, marker="o", linewidth=1.5, label="Reward (including stopping penalty)")
     if count:
-        ax.axhline(mean_reward, linestyle="--", linewidth=1.5, label=f"Mean reward ({mean_reward:.2f})")
-    ax.set_title("Reward per evaluation episode")
+        ax.axhline(mean_reward, linestyle="--", linewidth=1.5, label=f"Mean adjusted reward ({mean_reward:.2f})")
+    ax.set_title("Evaluation reward including unnecessary-stop penalty")
     ax.set_xlabel("Evaluation episode")
-    ax.set_ylabel("Total reward")
+    ax.set_ylabel("Environment reward + stopping penalty")
     ax.grid(True, linestyle="--", alpha=0.3)
     ax.legend()
     fig.tight_layout()
@@ -169,11 +179,41 @@ def save_evaluation_outputs(results_dir, rows, model_path, shield_horizon, use_s
         "total_shield_interventions": total_interventions,
         "mean_shield_interventions": mean_interventions,
         "mean_reward": mean_reward,
+        "mean_environment_reward": mean_environment_reward if count else 0.0,
+        "total_unnecessary_stop_steps": total_stop_steps if count else 0,
+        "total_unnecessary_stop_penalty": total_stop_penalty if count else 0.0,
         "success_rate": success_rate,
         "collision_rate": collision_rate,
         "arrival_rate": arrival_rate,
         "safe_incomplete_rate": incomplete_rate,
     }
+
+
+def road_ahead_is_clear(obs, predictor, env, current_speed):
+    """Return True if at least one forward-moving target speed is predicted safe."""
+    ego = getattr(env.unwrapped, "vehicle", None)
+    if ego is None or bool(getattr(ego, "crashed", False)):
+        return False
+    try:
+        if bool(env.unwrapped.has_arrived(ego)):
+            return False
+    except (AttributeError, TypeError):
+        pass
+
+    moving_targets = [
+        float(speed) for speed in CONFIG["action"]["target_speeds"]
+        if float(speed) > UNNECESSARY_STOP_CONFIG["speed_threshold"]
+    ]
+    for target_speed in moving_targets:
+        clearance, _, _, _, _ = predictor._evaluate_candidate(
+            obs=obs,
+            target_speed=target_speed,
+            current_speed=current_speed,
+            env=env,
+        )
+        if clearance >= 0.0:
+            return True
+    return False
 
 
 def main(
@@ -223,6 +263,17 @@ def main(
     else:
         shield = None
 
+    # Used only to diagnose whether a stopped vehicle has a safe forward option.
+    stop_predictor = SafetySheild(
+        target_speeds=CONFIG["action"]["target_speeds"],
+        horizon=UNNECESSARY_STOP_CONFIG["prediction_horizon"],
+        safe_distance=UNNECESSARY_STOP_CONFIG["safe_distance"],
+        prediction_dt=UNNECESSARY_STOP_CONFIG["prediction_dt"],
+        max_deceleration=4.0,
+        max_acceleration=3.0,
+        reaction_time=0.2,
+    )
+
     rows = []
     stopped = "finished the episode budget"
     try:
@@ -230,6 +281,12 @@ def main(
             obs, _ = env.reset()
             state = observation_to_state(obs)
             total_reward = 0.0
+            total_environment_reward = 0.0
+            stationary_clear_time = 0.0
+            unnecessary_stop_steps = 0
+            unnecessary_stop_penalty_total = 0.0
+            policy_frequency = float(env.unwrapped.config.get("policy_frequency", 1.0))
+            simulation_step_seconds = 1.0 / max(policy_frequency, 1e-9)
             crashed = False
             arrived = False
             steps_taken = 0
@@ -245,16 +302,42 @@ def main(
                         proposed_action=proposed,
                         current_speed=ego_speed(env),
                         held_target_speed=ego_target_speed(env, obs),
+                        env=env,
                     )
                     if action != proposed:
                         episode_interventions += 1
 
-                next_obs, reward, terminated, truncated, _info = env.step(action)
+                next_obs, environment_reward, terminated, truncated, _info = env.step(action)
+                ego = env.unwrapped.vehicle
+
+                # Match the training-time rule: penalise only sustained stopping
+                # when at least one forward-moving target speed is predicted safe.
+                stop_penalty = 0.0
+                if UNNECESSARY_STOP_CONFIG["enabled"] and ego is not None:
+                    speed_after_step = float(getattr(ego, "speed", 0.0))
+                    stationary = speed_after_step < UNNECESSARY_STOP_CONFIG["speed_threshold"]
+                    clear_ahead = road_ahead_is_clear(
+                        obs=next_obs,
+                        predictor=stop_predictor,
+                        env=env,
+                        current_speed=speed_after_step,
+                    ) if stationary else False
+                    if stationary and clear_ahead:
+                        stationary_clear_time += simulation_step_seconds
+                        if stationary_clear_time > UNNECESSARY_STOP_CONFIG["minimum_stationary_time"]:
+                            stop_penalty = float(UNNECESSARY_STOP_CONFIG["penalty_per_step"])
+                            unnecessary_stop_steps += 1
+                            unnecessary_stop_penalty_total += stop_penalty
+                    else:
+                        stationary_clear_time = 0.0
+                else:
+                    stationary_clear_time = 0.0
+
                 state = observation_to_state(next_obs)
                 obs = next_obs
-                total_reward += float(reward)
+                total_environment_reward += float(environment_reward)
+                total_reward += float(environment_reward) + stop_penalty
                 steps_taken = step + 1
-                ego = env.unwrapped.vehicle
                 crashed = crashed or bool(ego is not None and ego.crashed)
                 arrived = arrived or bool(ego is not None and env.unwrapped.has_arrived(ego))
                 if terminated or truncated:
@@ -265,6 +348,9 @@ def main(
             row = {
                 "episode": ep,
                 "reward": round(total_reward, 6),
+                "environment_reward": round(total_environment_reward, 6),
+                "unnecessary_stop_steps": unnecessary_stop_steps,
+                "unnecessary_stop_penalty": round(unnecessary_stop_penalty_total, 6),
                 "collision": int(crashed),
                 "arrived": int(arrived),
                 "success": success,
@@ -275,7 +361,8 @@ def main(
             print(
                 f"Episode {ep}: reward={total_reward:.2f}, "
                 f"collision={bool(crashed)}, arrived={bool(arrived)}, "
-                f"shield_interventions={episode_interventions}"
+                f"shield_interventions={episode_interventions}, "
+                f"unnecessary_stop_steps={unnecessary_stop_steps}"
             )
             if ep % PLOT_EVERY == 0:
                 save_evaluation_outputs(
@@ -303,7 +390,10 @@ def main(
         print(f"Experiment:            {label}")
     print(f"Safety shield:         {'on' if use_shield else 'off'}")
     print(f"Model:                 {model_path}")
-    print(f"Mean reward:           {outputs['mean_reward']:.2f}")
+    print(f"Mean reward (incl. stop penalty): {outputs['mean_reward']:.2f}")
+    print(f"Mean environment reward:          {outputs['mean_environment_reward']:.2f}")
+    print(f"Unnecessary-stop steps:           {outputs['total_unnecessary_stop_steps']}")
+    print(f"Unnecessary-stop penalty total:   {outputs['total_unnecessary_stop_penalty']:.2f}")
     print(f"Successful safe-arrival rate: {outputs['success_rate']:.1%}")
     print(f"Arrival rate (any):          {outputs['arrival_rate']:.1%}")
     print(f"Collision rate:        {outputs['collision_rate']:.1%}")
