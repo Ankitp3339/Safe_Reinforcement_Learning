@@ -26,8 +26,8 @@ class SafetySheild:
     def __init__(
         self,
         target_speeds=(0.0, 4.5, 9.0),
-        horizon=3.0,
-        safe_distance=5.0,
+        horizon=2.0,
+        safe_distance=3.5,
         prediction_dt=0.1,
         geometry_margin=1.0,
         max_deceleration=4.0,
