@@ -488,20 +488,20 @@ def main(
                 agent.save(best_model_path)
 
             best_text = f"{best_rate:6.1%}" if episode >= WINDOW else "   n/a"
-            print(
-                f"Episode {episode:4d} | Reward {stats['reward']:7.2f} | "
-                f"Success rate {success_rate:6.1%} | Best {best_text} | "
-                f"Epsilon {agent.epsilon:.3f} | Loss {stats['mean_loss']:.4f} | "
-                f"Shield {stats['shield_interventions']}"
-            )
+            #print(
+            #    f"Episode {episode:4d} | Reward {stats['reward']:7.2f} | "
+            #    f"Success rate {success_rate:6.1%} | Best {best_text} | "
+            #    f"Epsilon {agent.epsilon:.3f} | Loss {stats['mean_loss']:.4f} | "
+             #   f"Shield {stats['shield_interventions']}"
+            #)
 
             if episode % PLOT_EVERY == 0:
                 agent.save(model_path)
                 write_history(history_path, rows)
                 success_plot_path, epsilon_plot_path, intervention_plot_path = save_training_plots(results_dir, rows)
-                print(f"Updated success-rate graph:       {success_plot_path}")
-                print(f"Updated epsilon graph:             {epsilon_plot_path}")
-                print(f"Updated shield-intervention graph: {intervention_plot_path}")
+                #print(f"Updated success-rate graph:       {success_plot_path}")
+                #print(f"Updated epsilon graph:             {epsilon_plot_path}")
+                #print(f"Updated shield-intervention graph: {intervention_plot_path}")
 
     except KeyboardInterrupt:
         stopped = "interrupted"
@@ -513,21 +513,21 @@ def main(
             agent.save(model_path)
         env.close()
 
-    print(f"\nStopped because training {stopped}.")
-    print(f"Training history: {history_path}")
-    print(f"Collision log:    {collision_log_path}")
-    print(f"Success-rate graph: {os.path.join(results_dir, 'training_success_rate.png')}")
-    print(f"Epsilon graph:      {os.path.join(results_dir, 'training_epsilon.png')}")
-    print(f"Shield interventions graph: {os.path.join(results_dir, 'training_shield_interventions.png')}")
-    print(f"Saved model:      {model_path}")
-    print(f"Best model:       {best_model_path}")
+    #print(f"\nStopped because training {stopped}.")
+    #print(f"Training history: {history_path}")
+    #print(f"Collision log:    {collision_log_path}")
+    #print(f"Success-rate graph: {os.path.join(results_dir, 'training_success_rate.png')}")
+    #print(f"Epsilon graph:      {os.path.join(results_dir, 'training_epsilon.png')}")
+    #print(f"Shield interventions graph: {os.path.join(results_dir, 'training_shield_interventions.png')}")
+    #print(f"Saved model:      {model_path}")
+    #print(f"Best model:       {best_model_path}")
 
 
 def run_experiment(name, episodes=EPISODES):
     spec = get_experiment(name)
-    print(f"Training {spec['label']}.")
-    print(f"Shield: {'on' if spec['use_shield'] else 'off'}")
-    print(f"Saving training data to: {spec['training_dir']}")
+    #print(f"Training {spec['label']}.")
+    #print(f"Shield: {'on' if spec['use_shield'] else 'off'}")
+    #print(f"Saving training data to: {spec['training_dir']}")
     main(
         agent_cls=spec["agent_cls"],
         prefix=spec["prefix"],

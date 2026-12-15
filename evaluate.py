@@ -358,12 +358,12 @@ def main(
                 "shield_interventions": episode_interventions,
             }
             rows.append(row)
-            print(
-                f"Episode {ep}: reward={total_reward:.2f}, "
-                f"collision={bool(crashed)}, arrived={bool(arrived)}, "
-                f"shield_interventions={episode_interventions}, "
-                f"unnecessary_stop_steps={unnecessary_stop_steps}"
-            )
+            #print(
+            #    f"Episode {ep}: reward={total_reward:.2f}, "
+            #    f"collision={bool(crashed)}, arrived={bool(arrived)}, "
+            #    f"shield_interventions={episode_interventions}, "
+            #    f"unnecessary_stop_steps={unnecessary_stop_steps}"
+            #)
             if ep % PLOT_EVERY == 0:
                 save_evaluation_outputs(
                     results_dir, rows, model_path, shield_horizon,
@@ -384,38 +384,38 @@ def main(
     outputs = save_evaluation_outputs(
         results_dir, rows, model_path, shield_horizon, use_shield=use_shield, label=label,
     )
-    print(f"\nStopped because evaluation {stopped}.")
-    print("Evaluation summary")
+    #print(f"\nStopped because evaluation {stopped}.")
+    #print("Evaluation summary")
     if label:
         print(f"Experiment:            {label}")
-    print(f"Safety shield:         {'on' if use_shield else 'off'}")
-    print(f"Model:                 {model_path}")
-    print(f"Mean reward (incl. stop penalty): {outputs['mean_reward']:.2f}")
-    print(f"Mean environment reward:          {outputs['mean_environment_reward']:.2f}")
-    print(f"Unnecessary-stop steps:           {outputs['total_unnecessary_stop_steps']}")
-    print(f"Unnecessary-stop penalty total:   {outputs['total_unnecessary_stop_penalty']:.2f}")
-    print(f"Successful safe-arrival rate: {outputs['success_rate']:.1%}")
-    print(f"Arrival rate (any):          {outputs['arrival_rate']:.1%}")
-    print(f"Collision rate:        {outputs['collision_rate']:.1%}")
-    print(f"Total shield interventions: {outputs['total_shield_interventions']}")
-    print(f"Mean interventions/episode: {outputs['mean_shield_interventions']:.2f}")
-    print(f"Safe but incomplete:   {outputs['safe_incomplete_rate']:.1%}")
-    print(f"Evaluation outputs:    {results_dir}")
-    print("Saved graphs:")
-    print(f"  {outputs['outcomes_plot']}")
-    print(f"  {outputs['rates_plot']}")
-    print(f"  {outputs['rewards_plot']}")
-    print(f"  {outputs['shield_interventions_plot']}")
-    print(f"Saved episode data:    {outputs['csv']}")
-    print(f"Saved summary:         {outputs['summary']}")
+    #print(f"Safety shield:         {'on' if use_shield else 'off'}")
+    #print(f"Model:                 {model_path}")
+    #print(f"Mean reward (incl. stop penalty): {outputs['mean_reward']:.2f}")
+    #print(f"Mean environment reward:          {outputs['mean_environment_reward']:.2f}")
+    #print(f"Unnecessary-stop steps:           {outputs['total_unnecessary_stop_steps']}")
+    #print(f"Unnecessary-stop penalty total:   {outputs['total_unnecessary_stop_penalty']:.2f}")
+    #print(f"Successful safe-arrival rate: {outputs['success_rate']:.1%}")
+    #print(f"Arrival rate (any):          {outputs['arrival_rate']:.1%}")
+    #print(f"Collision rate:        {outputs['collision_rate']:.1%}")
+    #print(f"Total shield interventions: {outputs['total_shield_interventions']}")
+    #print(f"Mean interventions/episode: {outputs['mean_shield_interventions']:.2f}")
+    #print(f"Safe but incomplete:   {outputs['safe_incomplete_rate']:.1%}")
+    #print(f"Evaluation outputs:    {results_dir}")
+    #print("Saved graphs:")
+    #print(f"  {outputs['outcomes_plot']}")
+    #print(f"  {outputs['rates_plot']}")
+    #print(f"  {outputs['rewards_plot']}")
+    #print(f"  {outputs['shield_interventions_plot']}")
+    #print(f"Saved episode data:    {outputs['csv']}")
+    #print(f"Saved summary:         {outputs['summary']}")
 
 
 def run_experiment(name, episodes=100):
     spec = get_experiment(name)
-    print(f"Evaluating {spec['label']}.")
-    print(f"Shield: {'on' if spec['use_shield'] else 'off'}")
-    print(f"Loading model from: {spec['training_dir']}")
-    print(f"Saving evaluation to: {spec['evaluation_dir']}")
+    #print(f"Evaluating {spec['label']}.")
+    #print(f"Shield: {'on' if spec['use_shield'] else 'off'}")
+    #print(f"Loading model from: {spec['training_dir']}")
+    #print(f"Saving evaluation to: {spec['evaluation_dir']}")
     main(
         episodes=episodes,
         agent_cls=spec["agent_cls"],
