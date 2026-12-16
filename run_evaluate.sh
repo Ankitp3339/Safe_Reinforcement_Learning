@@ -1,3 +1,4 @@
+<<<<<<< Updated upstream
 #!/bin/bash
 
 set -e
@@ -23,3 +24,16 @@ for algorithm in "${algorithms[@]}"; do
 done
 
 echo "All evaluations completed successfully!"
+=======
+#!/usr/bin/env bash
+# Run evaluation for every agent, one after another.
+set -e
+cd "$(dirname "$0")"
+
+python evaluate.py q_learning
+python evaluate.py q_learning_shield
+python evaluate.py dqn
+python evaluate.py dqn_shield
+python evaluate.py double_dqn
+python evaluate.py double_dqn_shield
+>>>>>>> Stashed changes

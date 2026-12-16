@@ -16,11 +16,13 @@ def ego_target_speed(env, obs):
 class SafetySheild:
     """Trajectory-aware, braking-distance-aware heuristic shield.
 
-    Ego speed is propagated toward each candidate target speed with bounded
-    acceleration/deceleration. The resulting travelled distance is projected
-    along the current lane and available route. Other vehicles use constant
-    velocity. Vehicle bodies are conservatively approximated by bounding
-    circles. This is a heuristic predictor, not a formal safety guarantee.
+    Ego speed is propagated toward each candidate target speed with the same
+    proportional controller Highway-Env uses, a = (target - v) / tau,
+    integrated at the simulation frequency. The resulting travelled distance
+    is projected along the current lane and available route. Other vehicles
+    use constant velocity. Vehicle bodies are conservatively approximated by
+    bounding circles. This is a heuristic predictor, not a formal safety
+    guarantee.
     """
 
     def __init__(
@@ -31,17 +33,21 @@ class SafetySheild:
         prediction_dt=0.1,
         geometry_margin=1.0,
         max_deceleration=4.0,
-        max_acceleration=3.0,
         reaction_time=0.2,
+        speed_time_constant=0.6,
+        simulation_frequency=15.0,
     ):
         self.target_speeds = np.asarray(target_speeds, dtype=float)
         self.horizon = float(horizon)
         self.safety_distance = float(safe_distance)
         self.prediction_dt = float(prediction_dt)
         self.geometry_margin = float(geometry_margin)
+        # Only used for the logged braking-distance diagnostic.
         self.max_deceleration = float(max_deceleration)
-        self.max_acceleration = float(max_acceleration)
         self.reaction_time = float(reaction_time)
+        # Must match ControlledVehicle.TAU_ACC and the env's simulation_frequency.
+        self.speed_time_constant = float(speed_time_constant)
+        self.simulation_frequency = float(simulation_frequency)
         self.interventions = 0
         self.total_checks = 0
         self.last_proposed_min_distance = float('inf')
@@ -67,7 +73,8 @@ class SafetySheild:
         action = int(action)
         if action == 1:
             return float(held_target_speed)
-        index = self.speed_to_index(held_target_speed)
+        # MDPVehicle steps FASTER/SLOWER from the level nearest its actual speed.
+        index = self.speed_to_index(current_speed)
         index += 1 if action == 2 else -1
         index = int(np.clip(index, 0, self.target_speeds.size - 1))
         return float(self.target_speeds[index])
@@ -91,38 +98,31 @@ class SafetySheild:
         route = list(getattr(ego, 'route', None) or [])
         if not route:
             return [current]
-        try:
-            return route[route.index(current):]
-        except ValueError:
-            return [current] + route
+        # Route entries may carry lane id None, so match on (from, to) only.
+        for i, step in enumerate(route):
+            if tuple(step[:2]) == tuple(current[:2]):
+                return [current] + route[i + 1:]
+        return [current] + route
 
     def _speed_profile(self, current_speed, target_speed, times):
-        """Return speed and travelled distance at each prediction time."""
-        current = max(0.0, float(current_speed))
+        """Return speed and travelled distance at each prediction time.
+
+        Replays Highway-Env's integration order: position advances with the
+        speed before the update, then speed += (target - speed) / tau * dt.
+        """
+        speed = max(0.0, float(current_speed))
         target = max(0.0, float(target_speed))
-        speeds = [current]
+        dt = 1.0 / self.simulation_frequency
+        n_frames = int(np.ceil(float(times[-1]) / dt - 1e-9))
+        frame_times = [0.0]
+        speeds = [speed]
         distances = [0.0]
-        t_prev = float(times[0])
-        for t in times[1:]:
-            dt = max(0.0, float(t) - t_prev)
-            delta = target - current
-            if delta < 0:
-                acceleration = -self.max_deceleration
-            elif delta > 0:
-                acceleration = self.max_acceleration
-            else:
-                acceleration = 0.0
-            next_speed = current + acceleration * dt
-            if acceleration < 0:
-                next_speed = max(target, next_speed, 0.0)
-            elif acceleration > 0:
-                next_speed = min(target, next_speed)
-            travelled = 0.5 * (current + next_speed) * dt
-            distances.append(distances[-1] + travelled)
-            speeds.append(next_speed)
-            current = next_speed
-            t_prev = float(t)
-        return np.asarray(speeds), np.asarray(distances)
+        for frame in range(n_frames):
+            distances.append(distances[-1] + speed * dt)
+            speed += (target - speed) / self.speed_time_constant * dt
+            speeds.append(speed)
+            frame_times.append((frame + 1) * dt)
+        return np.interp(times, frame_times, speeds), np.interp(times, frame_times, distances)
 
     def _braking_distance(self, current_speed, target_speed):
         v = max(0.0, float(current_speed))

@@ -257,7 +257,6 @@ def main(
             safe_distance=5.0,
             prediction_dt=0.1,
             max_deceleration=4.0,
-            max_acceleration=3.0,
             reaction_time=0.2,
         )
     else:
@@ -270,7 +269,6 @@ def main(
         safe_distance=UNNECESSARY_STOP_CONFIG["safe_distance"],
         prediction_dt=UNNECESSARY_STOP_CONFIG["prediction_dt"],
         max_deceleration=4.0,
-        max_acceleration=3.0,
         reaction_time=0.2,
     )
 

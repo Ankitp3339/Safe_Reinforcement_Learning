@@ -342,6 +342,33 @@ def save_training_plots(results_dir, rows):
     fig.savefig(intervention_path, dpi=160)
     plt.close(fig)
 
+    # Share of actions overridden, so episodes of different lengths are comparable.
+    steps = [int(row["steps"]) for row in rows]
+    rates = [count / step_count if step_count else 0.0 for count, step_count in zip(interventions, steps)]
+    rolling_rates = [
+        sum(interventions[max(0, i - WINDOW + 1):i + 1])
+        / max(1, sum(steps[max(0, i - WINDOW + 1):i + 1]))
+        for i in range(len(rows))
+    ]
+    rate_path = os.path.join(results_dir, "training_shield_intervention_rate.png")
+    fig, ax = plt.subplots(figsize=(10, 5))
+    ax.plot(episodes, rates, linewidth=1.0, alpha=0.5, label="Overrides ÷ steps, per episode")
+    ax.plot(episodes, rolling_rates, linewidth=2.2,
+            label=f"Last {WINDOW} episodes: total overrides ÷ total steps")
+    ax.axvline(EXPLORE_EPISODES, color="gray", linestyle="--", linewidth=1,
+               label=f"Exploration floor reached (episode {EXPLORE_EPISODES})")
+    ax.set_title("Share of actions overridden by the safety shield during training")
+    ax.set_xlabel("Training episode")
+    ax.set_ylabel("Overridden actions / decisions")
+    ax.set_xlim(1, max(EPISODES, episodes[-1]))
+    ax.set_ylim(0, 1)
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda value, _: f"{value:.0%}"))
+    ax.grid(True, linestyle="--", alpha=0.3)
+    ax.legend(loc="upper right")
+    fig.tight_layout()
+    fig.savefig(rate_path, dpi=160)
+    plt.close(fig)
+
     # Epsilon across every completed training episode.
     epsilon_path = os.path.join(results_dir, "training_epsilon.png")
     fig, ax = plt.subplots(figsize=(9, 5))
@@ -421,7 +448,6 @@ def main(
         safe_distance=UNNECESSARY_STOP_CONFIG["safe_distance"],
         prediction_dt=UNNECESSARY_STOP_CONFIG["prediction_dt"],
         max_deceleration=4.0,
-        max_acceleration=3.0,
         reaction_time=0.2,
     )
     if use_shield:
@@ -431,7 +457,6 @@ def main(
             safe_distance=5.0,
             prediction_dt=0.1,
             max_deceleration=4.0,
-            max_acceleration=3.0,
             reaction_time=0.2,
         )
     else:
