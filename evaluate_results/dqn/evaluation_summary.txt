@@ -1,11 +1,14 @@
 Evaluation summary
 ==================
 Experiment: DQN
-Model: /Users/ankit/Desktop/AAU/third_sem/master_thesis_topics/code/Safe_Reinforcement_Learning/results/dqn/dqn_model.keras
-Episodes: 10
+Model: /home/sanjay/Desktop/Safe_Reinforcement_Learning/results/dqn/dqn_model_best.keras
+Episodes: 100
 Safety shield: off
-Mean reward: -0.62
-Successful safe-arrival rate: 0.0%
-Arrival rate (including any collision): 0.0%
-Collision rate: 10.0%
-Safe but incomplete rate: 90.0%
+Mean reward (environment + stopping penalty): 4.23
+Mean environment reward (before stopping penalty): 4.23
+Unnecessary-stop penalty total: 0.00
+Unnecessary-stop steps: 0
+Successful safe-arrival rate: 71.0%
+Arrival rate (including any collision): 71.0%
+Collision rate: 29.0%
+Safe but incomplete rate: 0.0%
