@@ -8,25 +8,28 @@ import highway_env
 from src.config import CONFIG, UNNECESSARY_STOP_CONFIG
 from src.dqn_agent import DQNAgent
 from src.experiments import EXPERIMENTS, get_experiment
-from src.observation import observation_to_state
+from src.observation import four_direction_state
 from src.safety_shield import SafetySheild, ego_speed, ego_target_speed
+from src.relative_speed_action import apply_relative_speed_action
 
 # Exploration falls from EPSILON_START to EPSILON_MIN across this many episodes.
 # After that the policy is nearly greedy, which is when the success rate can flatten.
 EPISODES = 5000
-EXPLORE_EPISODES = 800
+EXPLORE_EPISODES = 160
 MAX_STEPS = 300
-GAMMA = 0.99
-LEARNING_RATE = 1e-4
+GAMMA = 0.95
+LEARNING_RATE = 1e-3
 # Applied once exploration has finished, so later updates do not overwrite the policy.
-LATE_LEARNING_RATE = 1e-5
-# Stored on the proposed action when the shield replaces it. Marked terminal so
-# the penalty is not diluted by a bootstrap from a state the proposal never produced.
-SHIELD_PENALTY = -1.0
+LATE_LEARNING_RATE = 1e-4
 EPSILON_START = 1.0
 EPSILON_MIN = 0.05
 BATCH_SIZE = 64
 SEED = 42
+EPSILON_DECAY = (EPSILON_MIN / EPSILON_START) ** (1 / EXPLORE_EPISODES)
+
+INTERVENTION_LEARNING_RATE = 0.1
+INTERVENTION_WEIGHT = 3.0
+
 
 # Success rate is the fraction of the last WINDOW training episodes that
 # reached the exit without a crash. The graph is rewritten every PLOT_EVERY
@@ -124,12 +127,12 @@ def append_collision_diagnostic(path, record):
         file.write(json.dumps(record, allow_nan=False) + "\n")
 
 
-def run_episode(env, agent, shield, stop_predictor, explore, train, episode_number, collision_log_path, seed=None):
+def run_episode(env, agent, shield, stop_predictor, episode_number, collision_log_path, seed=None):
     if seed is None:
         obs, _ = env.reset()
     else:
-        obs, _ = env.reset(seed=seed)
-    state = observation_to_state(obs)
+        obs, _info = env.reset(seed=seed + (episode_number-1))
+    state = four_direction_state(obs)
     episode_reward = 0.0
     losses = []
     episode_interventions = 0
@@ -141,9 +144,13 @@ def run_episode(env, agent, shield, stop_predictor, explore, train, episode_numb
     step = 0
 
     for step in range(MAX_STEPS):
-        proposed_action = agent.act(state, explore=explore)
+        proposed_action = agent.act(
+        state,
+        explore = True
+        )
         current_speed = ego_speed(env)
         held_speed = ego_target_speed(env, obs)
+        #print(current_speed, held_speed)
         if shield is None:
             executed_action = proposed_action
         else:
@@ -155,13 +162,15 @@ def run_episode(env, agent, shield, stop_predictor, explore, train, episode_numb
                 env=env,
             )
 
-        next_obs, reward, terminated, truncated, _info = env.step(executed_action)
+        apply_relative_speed_action(env, executed_action)
+        next_obs, reward, terminated, truncated, _info = env.step(1)  # IDLE: target speed was set above
         ego_after_step = env.unwrapped.vehicle
 
         # Penalise only sustained stopping when a forward action is predicted
         # to have a clear path. Necessary safety stops receive no penalty.
         stop_penalty = 0.0
-        if UNNECESSARY_STOP_CONFIG["enabled"] and ego_after_step is not None:
+        
+        if shield is not None and UNNECESSARY_STOP_CONFIG["enabled"] and ego_after_step is not None:
             speed_after_step = float(getattr(ego_after_step, "speed", 0.0))
             stationary = speed_after_step < UNNECESSARY_STOP_CONFIG["speed_threshold"]
             clear_ahead = road_ahead_is_clear(
@@ -170,16 +179,19 @@ def run_episode(env, agent, shield, stop_predictor, explore, train, episode_numb
             ) if stationary else False
             if stationary and clear_ahead:
                 stationary_clear_time += simulation_step_seconds
+
                 if stationary_clear_time > UNNECESSARY_STOP_CONFIG["minimum_stationary_time"]:
-                    stop_penalty = float(UNNECESSARY_STOP_CONFIG["penalty_per_step"])
+                    stop_penalty = float(
+                        UNNECESSARY_STOP_CONFIG["penalty_per_step"]
+                    )
                     unnecessary_stop_steps += 1
                     unnecessary_stop_penalty_total += stop_penalty
             else:
                 stationary_clear_time = 0.0
-        else:
-            stationary_clear_time = 0.0
+                
         reward = float(reward) + stop_penalty
         if ego_after_step is not None and bool(getattr(ego_after_step, "crashed", False)):
+            #print("crashed")
             record = {
                 "episode": int(episode_number),
                 "episode_step": int(step),
@@ -234,18 +246,27 @@ def run_episode(env, agent, shield, stop_predictor, explore, train, episode_numb
                     "prediction_dt": float(shield.prediction_dt),
                 })
             append_collision_diagnostic(collision_log_path, record)
-        next_state = observation_to_state(next_obs)
+        next_state = four_direction_state(next_obs)
         done = terminated or truncated
 
-        if train:
-            if shield is not None and executed_action != proposed_action:
-                agent.remember(state, proposed_action, SHIELD_PENALTY, next_state, True)
-            agent.remember(state, executed_action, reward, next_state, done)
-            loss = agent.learn()
-            if loss is not None:
-                losses.append(loss)
+        intervention_learner = callable(
+            getattr(agent, "remember_intervention", None)
+        )
 
-        if executed_action != proposed_action:
+        
+        if shield is not None and intervention_learner:
+            proposed_was_unsafe = shield.last_proposed_min_clearance < 0.0
+            agent.remember_intervention(
+                state, proposed_action, proposed_was_unsafe
+            )
+
+        agent.remember(state, executed_action, reward, next_state, done)
+
+        loss = agent.learn()
+        if loss is not None:
+            losses.append(loss)
+
+        if shield is not None and executed_action != proposed_action:
             episode_interventions += 1
 
         episode_reward += float(reward)
@@ -256,7 +277,7 @@ def run_episode(env, agent, shield, stop_predictor, explore, train, episode_numb
 
     collision, arrived = episode_outcome(env)
     return {
-        "reward": episode_reward,
+        "reward": round(episode_reward, 2),
         "steps": step + 1,
         "collision": collision,
         "arrived": arrived,
@@ -376,6 +397,9 @@ def main(
         learning_rate = LEARNING_RATE
     if late_learning_rate is None:
         late_learning_rate = LATE_LEARNING_RATE
+    global EXPLORE_EPISODES, EPSILON_DECAY
+    EXPLORE_EPISODES = int(episodes * 0.20)
+    EPSILON_DECAY = (EPSILON_MIN / EPSILON_START) ** (1 / EXPLORE_EPISODES)
     results_dir = RESULTS if results_dir is None else results_dir
     os.makedirs(results_dir, exist_ok=True)
     with open(os.path.join(results_dir, "experiment_config.txt"), "w", encoding="utf-8") as file:
@@ -384,6 +408,9 @@ def main(
         file.write(f"shield: {'on' if use_shield else 'off'}\n")
         file.write(f"episodes: {episodes}\n")
         file.write(f"max_steps: {MAX_STEPS}\n")
+        file.write("state_representation: shared_four_direction\n")
+        file.write("continuous_agent_input_features: 13\n")
+        file.write("q_learning_discrete_state_components: 12\n")
         file.write(f"seed: {SEED}\n")
         file.write(f"gamma: {GAMMA}\n")
         file.write(f"learning_rate: {learning_rate}\n")
@@ -393,37 +420,37 @@ def main(
         file.write(f"epsilon_min: {EPSILON_MIN}\n")
         file.write(f"batch_size: {BATCH_SIZE}\n")
         file.write(f"unnecessary_stop_config: {UNNECESSARY_STOP_CONFIG}\n")
+        file.write(f"intervention_learning_rate: {INTERVENTION_LEARNING_RATE}\n")
+        file.write(f"intervention_weight: {INTERVENTION_WEIGHT}\n")
+
     collision_log_path = os.path.join(results_dir, "collision_diagnostics.jsonl")
     # Start a fresh log for every run so old collision records cannot be mistaken
     # for records generated by this experiment.
-    with open(collision_log_path, "w", encoding="utf-8"):
-        pass
+    #with open(collision_log_path, "w", encoding="utf-8"):
+    #    pass
 
     env = gym.make("intersection-v1", config=CONFIG)
-    obs, _ = env.reset(seed=SEED)
-    state = observation_to_state(obs)
-    agent = agent_cls(
-        state_dim=state.size,
-        n_actions=env.action_space.n,
-        learning_rate=learning_rate,
-        gamma=GAMMA,
-        epsilon_start=EPSILON_START,
-        epsilon_min=EPSILON_MIN,
-        batch_size=BATCH_SIZE,
-        target_update_every=250,
-        seed=SEED,
-    )
-    # Always create a predictor for stop-penalty checks, including runs
-    # without the safety shield. This keeps the reward rule consistent.
-    stop_predictor = SafetySheild(
-        target_speeds=CONFIG["action"]["target_speeds"],
-        horizon=UNNECESSARY_STOP_CONFIG["prediction_horizon"],
-        safe_distance=UNNECESSARY_STOP_CONFIG["safe_distance"],
-        prediction_dt=UNNECESSARY_STOP_CONFIG["prediction_dt"],
-        max_deceleration=4.0,
-        max_acceleration=3.0,
-        reaction_time=0.2,
-    )
+    obs, _info = env.reset(seed=SEED)
+    state = four_direction_state(obs)
+    agent_kwargs = {
+        "state_dim": state.size,
+        "n_actions": env.action_space.n,
+        "learning_rate": learning_rate,
+        "late_learning_rate": late_learning_rate,
+        "gamma": GAMMA,
+        "epsilon_start": EPSILON_START,
+        "epsilon_min": EPSILON_MIN,
+        "epsilon_decay": EPSILON_DECAY,
+        "batch_size": BATCH_SIZE,
+        "target_update_every": 250,
+        "seed": SEED,
+        "intervention_learning_rate": INTERVENTION_LEARNING_RATE,
+        "intervention_weight": INTERVENTION_WEIGHT,
+    }
+    
+    agent = agent_cls(**agent_kwargs)
+
+    
     if use_shield:
         shield = SafetySheild(
             target_speeds=CONFIG["action"]["target_speeds"],
@@ -434,8 +461,20 @@ def main(
             max_acceleration=3.0,
             reaction_time=0.2,
         )
+        # Always create a predictor for stop-penalty checks
+        # without the safety shield. This keeps the reward rule consistent.
+        stop_predictor = SafetySheild(
+            target_speeds=CONFIG["action"]["target_speeds"],
+            horizon=UNNECESSARY_STOP_CONFIG["prediction_horizon"],
+            safe_distance=UNNECESSARY_STOP_CONFIG["safe_distance"],
+            prediction_dt=UNNECESSARY_STOP_CONFIG["prediction_dt"],
+            max_deceleration=4.0,
+            max_acceleration=3.0,
+            reaction_time=0.2,
+        )
     else:
         shield = None
+        stop_predictor =None
 
     history_path = os.path.join(results_dir, f"{prefix}_training_history.csv")
     extension = getattr(agent, "checkpoint_extension", ".keras")
@@ -450,17 +489,19 @@ def main(
 
     try:
         for episode in range(1, episodes + 1):
-            agent.epsilon = exploration_rate(episode)
+            #print("episode==", episode)
+            #agent.epsilon = exploration_rate(episode) ### unncessary
             if not slowed_learning and episode >= EXPLORE_EPISODES:
                 agent.set_learning_rate(late_learning_rate)
                 slowed_learning = True
             stats = run_episode(
-                env, agent, shield, stop_predictor, explore=True, train=True,
+                env, agent, shield, stop_predictor,
                 episode_number=episode,
                 collision_log_path=collision_log_path,
+                seed=SEED
             )
 
-            agent.end_episode()
+            agent.end_episode() 
 
             rewards.append(stats["reward"])
             successes.append(stats["success"])
@@ -483,17 +524,17 @@ def main(
                 "unnecessary_stop_penalty": stats["unnecessary_stop_penalty"],
             })
 
-            if episode >= WINDOW and success_rate > best_rate:
+            if episode >= EXPLORE_EPISODES + WINDOW and success_rate > best_rate:
                 best_rate = success_rate
                 agent.save(best_model_path)
 
-            best_text = f"{best_rate:6.1%}" if episode >= WINDOW else "   n/a"
-            #print(
-            #    f"Episode {episode:4d} | Reward {stats['reward']:7.2f} | "
-            #    f"Success rate {success_rate:6.1%} | Best {best_text} | "
-            #    f"Epsilon {agent.epsilon:.3f} | Loss {stats['mean_loss']:.4f} | "
-             #   f"Shield {stats['shield_interventions']}"
-            #)
+            best_text = f"{best_rate:6.1%}" if episode >= EXPLORE_EPISODES + WINDOW else "   n/a"
+            print(
+                f"Episode {episode:4d} | Steps {stats['steps']:4d} | Reward {stats['reward']:7.2f} | "
+                f"Success rate {success_rate:6.1%} | Best {best_text} | "
+                f"Epsilon {agent.epsilon:.3f} | Loss {stats['mean_loss']:.4f} | "
+                f"Shield {stats['shield_interventions']}"
+            )
 
             if episode % PLOT_EVERY == 0:
                 agent.save(model_path)
@@ -513,18 +554,18 @@ def main(
             agent.save(model_path)
         env.close()
 
-    #print(f"\nStopped because training {stopped}.")
-    #print(f"Training history: {history_path}")
-    #print(f"Collision log:    {collision_log_path}")
-    #print(f"Success-rate graph: {os.path.join(results_dir, 'training_success_rate.png')}")
-    #print(f"Epsilon graph:      {os.path.join(results_dir, 'training_epsilon.png')}")
-    #print(f"Shield interventions graph: {os.path.join(results_dir, 'training_shield_interventions.png')}")
-    #print(f"Saved model:      {model_path}")
-    #print(f"Best model:       {best_model_path}")
+    print(f"\nStopped because training {stopped}.")
+    print(f"Training history: {history_path}")
+    print(f"Collision log:    {collision_log_path}")
+    print(f"Success-rate graph: {os.path.join(results_dir, 'training_success_rate.png')}")
+    print(f"Epsilon graph:      {os.path.join(results_dir, 'training_epsilon.png')}")
+    print(f"Shield interventions graph: {os.path.join(results_dir, 'training_shield_interventions.png')}")
+    print(f"Saved model:      {model_path}")
+    print(f"Best model:       {best_model_path}")
 
 
 def run_experiment(name, episodes=EPISODES):
-    spec = get_experiment(name)
+    spec = get_experiment(name, mode="training")
     #print(f"Training {spec['label']}.")
     #print(f"Shield: {'on' if spec['use_shield'] else 'off'}")
     #print(f"Saving training data to: {spec['training_dir']}")

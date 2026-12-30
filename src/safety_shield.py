@@ -1,5 +1,7 @@
 import numpy as np
 
+from src.config import SPEED_CHANGES
+
 
 def ego_speed(env):
     ego = env.unwrapped.vehicle
@@ -55,22 +57,18 @@ class SafetySheild:
         self.last_prediction_mode = 'unavailable'
         self.last_proposed_prediction_mode = 'unavailable'
 
-    def speed_to_index(self, speed):
-        span = self.target_speeds[-1] - self.target_speeds[0]
-        if span <= 1e-6:
-            return 0
-        scaled = (float(speed) - self.target_speeds[0]) / span
-        index = int(np.round(scaled * (self.target_speeds.size - 1)))
-        return int(np.clip(index, 0, self.target_speeds.size - 1))
-
     def predicted_target_speed(self, current_speed, action, held_target_speed):
+        """Predict target speed after applying the relative action to its setpoint."""
         action = int(action)
-        if action == 1:
-            return float(held_target_speed)
-        index = self.speed_to_index(held_target_speed)
-        index += 1 if action == 2 else -1
-        index = int(np.clip(index, 0, self.target_speeds.size - 1))
-        return float(self.target_speeds[index])
+        if action < 0 or action >= len(SPEED_CHANGES):
+            raise ValueError(
+                f"Invalid action {action}; expected an integer from 0 to {len(SPEED_CHANGES) - 1}."
+            )
+        requested_speed = float(held_target_speed) + float(SPEED_CHANGES[action])
+        requested_speed = float(np.clip(
+            requested_speed, np.min(self.target_speeds), np.max(self.target_speeds)
+        ))
+        return float(self.target_speeds[np.argmin(np.abs(self.target_speeds - requested_speed))])
 
     @staticmethod
     def _unit_heading(vehicle):
@@ -105,7 +103,7 @@ class SafetySheild:
         t_prev = float(times[0])
         for t in times[1:]:
             dt = max(0.0, float(t) - t_prev)
-            delta = target - current
+            delta = target - current #put up
             if delta < 0:
                 acceleration = -self.max_deceleration
             elif delta > 0:
@@ -117,7 +115,7 @@ class SafetySheild:
                 next_speed = max(target, next_speed, 0.0)
             elif acceleration > 0:
                 next_speed = min(target, next_speed)
-            travelled = 0.5 * (current + next_speed) * dt
+            travelled = 0.5 * (current + next_speed) * dt # d= (vi + vf)/2 *t
             distances.append(distances[-1] + travelled)
             speeds.append(next_speed)
             current = next_speed
@@ -130,7 +128,7 @@ class SafetySheild:
         if v <= target:
             return 0.0
         physical = (v * v - target * target) / (2.0 * max(self.max_deceleration, 1e-6))
-        return max(0.0, physical) + v * self.reaction_time
+        return max(0.0, physical) + v * self.reaction_time # d= physical + v * t
 
     def _lane_positions_for_distances(self, env, distances):
         ego = env.unwrapped.vehicle
@@ -143,7 +141,7 @@ class SafetySheild:
             return None
         try:
             first_lane = network.get_lane(lane_sequence[0])
-            longitudinal, lateral = first_lane.local_coordinates(np.asarray(ego.position, dtype=float))
+            longitudinal, lateral = first_lane.local_coordinates(np.asarray(ego.position, dtype=float)) # it tells how far the lane the vehicle has travelled or how far it is from the center
             lane_lengths = [float(network.get_lane(idx).length) for idx in lane_sequence]
             if not np.isfinite(longitudinal) or not np.isfinite(lateral):
                 return None
@@ -214,9 +212,9 @@ class SafetySheild:
         min_clearance = float('inf')
         closest_id = None
         for vehicle_id, other_pos, other_vel, other_radius in other_data:
-            required_center_distance = max(
-                self.safety_distance,
-                ego_radius + other_radius + self.geometry_margin,
+            required_center_distance = (
+                self.safety_distance +
+                ego_radius + other_radius + self.geometry_margin
             )
             for k, t in enumerate(times):
                 other_future = other_pos + other_vel * float(t)
@@ -259,7 +257,14 @@ class SafetySheild:
             safe_actions = [a for a, result in evaluations.items() if result[0] >= 0.0]
             if safe_actions:
                 # Among safe alternatives, choose the lowest target speed.
-                chosen = min(safe_actions, key=lambda a: (predicted_speeds[a], a))
+                #chosen = min(safe_actions, key=lambda a: (predicted_speeds[a], a))
+                #all_unsafe = False
+
+                # Among safe alternatives, choose the highest target speed.
+                chosen = max(
+                    safe_actions,
+                    key=lambda a: (predicted_speeds[a], -a)
+                )
                 all_unsafe = False
             else:
                 # No candidate is predicted safe: choose the action with the

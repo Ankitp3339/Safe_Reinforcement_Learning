@@ -1,3 +1,5 @@
+SPEED_CHANGES = (-4.5, 0.0, 4.5)  # SLOWER, IDLE, FASTER target-speed increments (m/s)
+
 CONFIG = {
     "initial_vehicle_count": 2,
     "spawn_probability": 0.8,
@@ -13,6 +15,8 @@ CONFIG = {
         "flatten": False,
     },
     "action": {
+        # Agent actions are SLOWER / IDLE / FASTER; relative target-speed
+        # increments are defined by SPEED_CHANGES above.
         "type": "DiscreteMetaAction",
         "longitudinal": True,
         "lateral": False,

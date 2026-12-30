@@ -1,9 +1,3 @@
-"""The six comparable intersection experiments.
-
-Each name is both the command-line choice and the folder name under
-results/ (training) and evaluate_results/ (evaluation).
-"""
-
 import os
 
 from src.dqn_agent import DQNAgent
@@ -16,7 +10,6 @@ EXPERIMENTS = {
     "q_learning": {
         "label": "Q-learning",
         "agent_cls": QTableAgent,
-        "use_shield": False,
         "prefix": "q_learning",
         "learning_rate": 0.1,
         "late_learning_rate": 0.05,
@@ -24,7 +17,6 @@ EXPERIMENTS = {
     "q_learning_shield": {
         "label": "Q-learning with shielding",
         "agent_cls": QTableAgent,
-        "use_shield": True,
         "prefix": "q_learning_shield",
         "learning_rate": 0.1,
         "late_learning_rate": 0.05,
@@ -32,25 +24,21 @@ EXPERIMENTS = {
     "dqn": {
         "label": "DQN",
         "agent_cls": DQNAgent,
-        "use_shield": False,
         "prefix": "dqn",
     },
     "dqn_shield": {
         "label": "DQN with shielding",
         "agent_cls": DQNAgent,
-        "use_shield": True,
         "prefix": "dqn_shield",
     },
     "double_dqn": {
         "label": "Double DQN",
         "agent_cls": DoubleDQNAgent,
-        "use_shield": False,
         "prefix": "double_dqn",
     },
     "double_dqn_shield": {
         "label": "Double DQN with shielding",
         "agent_cls": DoubleDQNAgent,
-        "use_shield": True,
         "prefix": "double_dqn_shield",
     },
 }
@@ -64,12 +52,24 @@ def evaluation_dir(name):
     return os.path.join(ROOT, "evaluate_results", name)
 
 
-def get_experiment(name):
+def get_experiment(name, mode="training"):
     if name not in EXPERIMENTS:
         known = ", ".join(EXPERIMENTS)
         raise SystemExit(f"Unknown experiment '{name}'. Choose one of: {known}")
+
+    if mode not in ("training", "evaluation"):
+        raise ValueError("mode must be 'training' or 'evaluation'")
+
     spec = dict(EXPERIMENTS[name])
     spec["name"] = name
+
+    # Shield is enabled during training only for shield experiments.
+    # Shield is disabled during evaluation for every experiment.
+    spec["use_shield"] = (
+        name.endswith("_shield") and mode == "training"
+    )
+
     spec["training_dir"] = training_dir(name)
     spec["evaluation_dir"] = evaluation_dir(name)
+
     return spec
